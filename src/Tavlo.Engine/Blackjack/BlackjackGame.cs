@@ -297,7 +297,11 @@ public sealed class BlackjackGame : IGameModule
         }
     }
 
-    public object ViewFor(GameState state, SeatId? seat) => throw new NotImplementedException();
+    public object ViewFor(GameState state, SeatId? seat)
+    {
+        var s = (BlackjackState)state;
+        return seat is { } id ? BlackjackViews.Seat(this, s, id) : BlackjackViews.Table(s);
+    }
 
     // ---------------------------------------------------------------- Legal intents
 
