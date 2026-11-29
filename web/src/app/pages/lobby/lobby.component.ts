@@ -4,6 +4,9 @@ import QRCode from 'qrcode';
 import { RoomConnectionService } from '../../core/room-connection.service';
 import { hubMessage } from '../../core/hub-message';
 import { requestWakeLock } from '../../core/wake-lock';
+import { BlackjackPlayerComponent } from '../../games/blackjack/blackjack-player.component';
+import { BlackjackTableComponent } from '../../games/blackjack/blackjack-table.component';
+import { BlackjackSeatView, BlackjackTableView, SeatNames } from '../../games/blackjack/blackjack-contracts';
 
 /** The join URL encoded in the QR code. */
 export function joinUrl(code: string, origin = location.origin): string {
@@ -13,6 +16,7 @@ export function joinUrl(code: string, origin = location.origin): string {
 /** /room/:code — lobby before the game starts, the game afterwards. `?table=1` makes this a table screen. */
 @Component({
   selector: 'app-lobby',
+  imports: [BlackjackPlayerComponent, BlackjackTableComponent],
   template: `
     <main class="page">
       @if (kicked()) {
@@ -56,9 +60,15 @@ export function joinUrl(code: string, origin = location.origin): string {
             @if (startError()) { <p class="error" role="alert">{{ startError() }}</p> }
           </div>
         </section>
+      } @else if (isTable()) {
+        @if (tableView(); as tv) {
+          <p class="eyebrow">Room {{ roomCode() }}</p>
+          <app-blackjack-table [view]="tv" [names]="names()" large />
+        }
+      } @else if (seatView(); as v) {
+        <app-blackjack-player [view]="v" [names]="names()" [isHost]="!!me()?.isHost" />
       } @else {
-        <ng-content />
-        <p class="muted">The game has started.</p>
+        <p class="muted">Loading the table…</p>
       }
       @if (status() === 'reconnecting') { <p class="banner">Reconnecting…</p> }
     </main>
@@ -85,6 +95,10 @@ export class LobbyComponent implements OnInit, OnDestroy {
   protected readonly starting = signal(false);
   protected readonly roomCode = computed(() => this.code().trim().toUpperCase());
   protected readonly isTable = computed(() => this.table() === '1');
+  protected readonly names = computed<SeatNames>(() =>
+    Object.fromEntries((this.lobby()?.seats ?? []).map(s => [s.seat, s.name])));
+  protected readonly seatView = computed(() => this.rooms.view() as BlackjackSeatView | null);
+  protected readonly tableView = computed(() => this.rooms.tableView() as BlackjackTableView | null);
 
   ngOnInit(): void {
     const code = this.roomCode();
