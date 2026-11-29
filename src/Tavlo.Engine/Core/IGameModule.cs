@@ -5,16 +5,31 @@ using Tavlo.Engine.Rules;
 
 namespace Tavlo.Engine.Core;
 
+/// <summary>A seat number. Serialized as a plain JSON number.</summary>
+[JsonConverter(typeof(SeatIdJsonConverter))]
 public readonly record struct SeatId(int Value)
 {
     public override string ToString() => Value.ToString();
 }
 
+public sealed class SeatIdJsonConverter : JsonConverter<SeatId>
+{
+    public override SeatId Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => new(reader.GetInt32());
+    public override void Write(Utf8JsonWriter writer, SeatId value, JsonSerializerOptions options) => writer.WriteNumberValue(value.Value);
+}
+
 /// <summary>Mutable per-room game state, owned by the room and changed only through its module.</summary>
 public abstract class GameState;
 
-/// <summary>A client's request to act. Serialized with a "type" discriminator; derived types are registered in Task 4.</summary>
+/// <summary>A client's request to act. Serialized with a "type" discriminator.</summary>
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
+[JsonDerivedType(typeof(Blackjack.BlackjackIntents.PlaceBet), "placeBet")]
+[JsonDerivedType(typeof(Blackjack.BlackjackIntents.Hit), "hit")]
+[JsonDerivedType(typeof(Blackjack.BlackjackIntents.Stand), "stand")]
+[JsonDerivedType(typeof(Blackjack.BlackjackIntents.Double), "double")]
+[JsonDerivedType(typeof(Blackjack.BlackjackIntents.Split), "split")]
+[JsonDerivedType(typeof(Blackjack.BlackjackIntents.NextRound), "nextRound")]
+[JsonDerivedType(typeof(Blackjack.BlackjackIntents.Rebuy), "rebuy")]
 public abstract record GameIntent;
 
 public sealed record ApplyResult(bool Ok, string? Error)
