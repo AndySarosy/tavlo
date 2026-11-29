@@ -22,14 +22,18 @@ public sealed class RoomRegistry(IRandomSource rng, TimeProvider clock)
     public Room? Find(string code) => _rooms.TryGetValue(code.Trim(), out var room) ? room : null;
 
     /// <summary>Removes rooms with no connected seat or table screen for <see cref="IdleLimit"/>. Returns how many.</summary>
-    public int RemoveExpired(DateTimeOffset now)
+    public int RemoveExpired(DateTimeOffset now, Action<string>? onRemoved = null)
     {
         int removed = 0;
         foreach (var (code, room) in _rooms)
         {
             bool expired;
             lock (room.Lock) expired = !room.HasConnections && now - room.LastActivity >= IdleLimit;
-            if (expired && _rooms.TryRemove(code, out _)) removed++;
+            if (expired && _rooms.TryRemove(code, out _))
+            {
+                removed++;
+                onRemoved?.Invoke(code);
+            }
         }
         return removed;
     }
