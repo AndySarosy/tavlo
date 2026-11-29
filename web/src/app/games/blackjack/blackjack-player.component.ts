@@ -96,7 +96,7 @@ export class BlackjackPlayerComponent implements OnDestroy {
 
   /** True between a tap and the next view or rejection — the UI half of double-tap protection. */
   protected readonly pending = linkedSignal({
-    source: () => [this.view(), this.rooms.lastRejection()] as const,
+    source: () => [this.view(), this.rooms.rejections()] as const,
     computation: () => false,
   });
 

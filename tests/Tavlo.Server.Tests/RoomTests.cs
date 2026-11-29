@@ -70,6 +70,29 @@ public class RoomTests
         Assert.Equal("sam (3)", room.Join("sam").DisplayName);   // matching is case-insensitive; the typed spelling is kept
     }
 
+    // Spec §6.1: a guest gets their seat back "by re-entering their name and the code".
+    [Fact] public void Join_SameNameAsDisconnectedSeat_ReclaimsIt() {
+        var room = NewRoom();
+        var module = new RecordingModule();
+        room.Join("Andy"); var sam = room.Join("Sam");
+        room.StartGame(BlackjackOptions.BuiltIn(), module, new SeededRandomSource(1));
+        room.SetConnected(sam.Id, false);
+        var back = room.Join(" sam ");
+        Assert.Equal(sam.Id, back.Id);
+        Assert.Equal("Sam", back.DisplayName);
+        Assert.Equal(sam.Token, back.Token);
+        Assert.True(back.Connected);
+        Assert.Equal(2, room.Seats.Count);
+        Assert.DoesNotContain(module.Calls, c => c.StartsWith("add:"));
+    }
+
+    [Fact] public void Join_ReclaimWorksWhenRoomIsFull() {
+        var room = NewRoom();
+        for (int i = 1; i <= 8; i++) room.Join($"P{i}");
+        room.SetConnected(room.Seats[7].Id, false);
+        Assert.Equal(room.Seats[7].Id, room.Join("P8").Id);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("   ")]

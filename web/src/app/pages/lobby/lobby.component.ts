@@ -70,7 +70,11 @@ export function joinUrl(code: string, origin = location.origin): string {
       } @else {
         <p class="muted">Loading the table…</p>
       }
-      @if (status() === 'reconnecting') { <p class="banner">Reconnecting…</p> }
+      @if (status() === 'reconnecting' || status() === 'connecting') {
+        <p class="banner">Reconnecting…</p>
+      } @else if (status() === 'disconnected' && (me() || isTable())) {
+        <p class="banner">Connection lost. <button type="button" (click)="reconnect()">Reconnect</button></p>
+      }
     </main>
   `,
 })
@@ -120,6 +124,10 @@ export class LobbyComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.releaseWakeLock?.();
+  }
+
+  protected reconnect(): void {
+    void this.tasks.run(() => this.rooms.reconnect().catch(() => {}));
   }
 
   protected start(): void {

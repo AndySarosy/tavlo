@@ -11,10 +11,13 @@ namespace Tavlo.Server.Hubs;
 /// <summary>
 /// Room traffic. The server is authoritative: clients send intents, and each connection is sent only its own view.
 /// Every mutation runs under the room's gate (ordering) and Lock (state); messages are sent after the lock is released.
+/// "view" and "tableView" carry a second argument, the room's state version; intents may echo it as "expectedVersion"
+/// so a repeated or stale tap is refused instead of applied twice.
 /// </summary>
 public sealed class GameHub(RoomRegistry rooms, GameRegistry games, RoomConnections connections, IRandomSource rng) : Hub
 {
-    private const string RoomKey = "room", SeatKey = "seat";
+    private const string RoomKey = "room", SeatKey = "seat", TableKey = "table";
+    private const string StaleIntent = "That was already done";
 
     private string? RoomCode => Context.Items.TryGetValue(RoomKey, out var v) ? v as string : null;
     private SeatId? MySeat => Context.Items.TryGetValue(SeatKey, out var v) && v is int n ? new SeatId(n) : null;
@@ -23,7 +26,7 @@ public sealed class GameHub(RoomRegistry rooms, GameRegistry games, RoomConnecti
 
     public async Task<JoinResult> CreateRoom(string displayName)
     {
-        Detach();
+        await LeaveCurrentRoom();
         Room room;
         SeatInfo host;
         try { room = rooms.Create(displayName, out host); }
@@ -39,7 +42,7 @@ public sealed class GameHub(RoomRegistry rooms, GameRegistry games, RoomConnecti
     public async Task<JoinResult> JoinRoom(string roomCode, string displayName)
     {
         var room = FindRoom(roomCode);
-        Detach();
+        await LeaveCurrentRoom();
         return await InRoom(room, () =>
         {
             SeatInfo seat;
@@ -54,7 +57,7 @@ public sealed class GameHub(RoomRegistry rooms, GameRegistry games, RoomConnecti
     public async Task<JoinResult> Rejoin(string roomCode, string seatToken)
     {
         var room = FindRoom(roomCode);
-        Detach();
+        await LeaveCurrentRoom();
         return await InRoom(room, () =>
         {
             var seat = room.Rejoin(seatToken) ?? throw new HubException("Seat not found");
@@ -67,11 +70,11 @@ public sealed class GameHub(RoomRegistry rooms, GameRegistry games, RoomConnecti
     public async Task<JoinResult?> RegisterTableScreen(string roomCode)
     {
         var room = FindRoom(roomCode);
-        Detach();
+        await LeaveCurrentRoom();
         return await InRoom<JoinResult?>(room, () =>
         {
             Context.Items[RoomKey] = room.Code;
-            Context.Items.Remove(SeatKey);
+            Context.Items[TableKey] = true;
             connections.Add(room.Code, Context.ConnectionId, null);
             room.TableScreenConnected();
             return new JoinResult(room.Code, -1, "Table", "", false);
@@ -126,11 +129,15 @@ public sealed class GameHub(RoomRegistry rooms, GameRegistry games, RoomConnecti
             await Clients.Caller.SendAsync(HubEvents.Rejected, "That action isn't recognised");
             return;
         }
+        long? expected = intent.ValueKind == JsonValueKind.Object
+                         && intent.TryGetProperty("expectedVersion", out var ev)
+                         && ev.ValueKind == JsonValueKind.Number && ev.TryGetInt64(out var n) ? n : null;
 
         string? error = null;
         await InRoom(room, () =>
         {
             if (room.State is null || room.Module is null) { error = "The game hasn't started"; return false; }
+            if (expected is { } v && v != room.Version) { error = StaleIntent; return false; }
             var result = room.Module.Apply(room.State, seat, parsed, actorIsHost: seat == room.HostSeat);
             error = result.Ok ? null : result.Error ?? "Not allowed";
             return result.Ok;
@@ -143,22 +150,35 @@ public sealed class GameHub(RoomRegistry rooms, GameRegistry games, RoomConnecti
 
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
+        await LeaveCurrentRoom();
+        await base.OnDisconnectedAsync(exception);
+    }
+
+    /// <summary>
+    /// Takes this connection out of the room it was in: drops the mapping, marks its seat disconnected
+    /// (unless another connection holds it) or releases its table-screen slot, and tells the room.
+    /// Called before joining another room and on disconnect, never while holding a room lock.
+    /// </summary>
+    private async Task LeaveCurrentRoom()
+    {
         var code = RoomCode;
         var seat = MySeat;
-        if (code is not null && rooms.Find(code) is { } room)
+        bool wasTable = Context.Items.ContainsKey(TableKey);
+        Context.Items.Remove(RoomKey);
+        Context.Items.Remove(SeatKey);
+        Context.Items.Remove(TableKey);
+        if (code is null || rooms.Find(code) is not { } room) return;
+
+        await InRoom(room, () =>
         {
-            await InRoom(room, () =>
+            connections.Remove(room.Code, Context.ConnectionId);
+            if (seat is { } s)
             {
-                connections.Remove(room.Code, Context.ConnectionId);
-                if (seat is { } s)
-                {
-                    if (!connections.SeatHasConnection(room.Code, s)) room.SetConnected(s, false);
-                }
-                else room.TableScreenDisconnected();
-                return true;
-            }, lobby: true, views: false);
-        }
-        await base.OnDisconnectedAsync(exception);
+                if (!connections.SeatHasConnection(room.Code, s)) room.SetConnected(s, false);
+            }
+            else if (wasTable) room.TableScreenDisconnected();
+            return true;
+        }, lobby: true, views: false);
     }
 
     // ------------------------------------------------------------ helpers
@@ -184,13 +204,6 @@ public sealed class GameHub(RoomRegistry rooms, GameRegistry games, RoomConnecti
         connections.Add(room.Code, Context.ConnectionId, seat);
     }
 
-    /// <summary>Drops this connection's previous room mapping. Called before taking the new room's lock.</summary>
-    private void Detach()
-    {
-        if (RoomCode is { } old && rooms.Find(old) is { } oldRoom)
-            lock (oldRoom.Lock) connections.Remove(oldRoom.Code, Context.ConnectionId);
-    }
-
     private static JoinResult Result(Room room, SeatInfo seat) =>
         new(room.Code, seat.Id.Value, seat.DisplayName, seat.Token, seat.IsHost);
 
@@ -205,22 +218,22 @@ public sealed class GameHub(RoomRegistry rooms, GameRegistry games, RoomConnecti
         try
         {
             T result;
-            List<(string Conn, string Event, object Payload)> outbox;
+            List<(string Conn, string Event, object?[] Args)> outbox;
             lock (room.Lock)
             {
                 result = mutate();
                 outbox = broadcastWhen is null || broadcastWhen(result) ? Snapshot(room, lobby, views) : [];
             }
-            foreach (var (conn, ev, payload) in outbox)
-                await Clients.Client(conn).SendAsync(ev, payload);
+            foreach (var (conn, ev, args) in outbox)
+                await Clients.Client(conn).SendCoreAsync(ev, args);
             return result;
         }
         finally { gate.Release(); }
     }
 
-    private List<(string, string, object)> Snapshot(Room room, bool lobby, bool views)
+    private List<(string, string, object?[])> Snapshot(Room room, bool lobby, bool views)
     {
-        var outbox = new List<(string, string, object)>();
+        var outbox = new List<(string, string, object?[])>();
         var targets = connections.In(room.Code);
         if (lobby)
         {
@@ -229,15 +242,17 @@ public sealed class GameHub(RoomRegistry rooms, GameRegistry games, RoomConnecti
                 room.Seats.Select(s => new LobbySeat(s.Id.Value, s.DisplayName, s.IsHost, s.Connected)).ToList(),
                 room.State is not null,
                 room.Module?.GameType);
-            foreach (var (conn, _) in targets) outbox.Add((conn, HubEvents.Lobby, view));
+            foreach (var (conn, _) in targets) outbox.Add((conn, HubEvents.Lobby, [view]));
         }
         if (views && room.State is { } state && room.Module is { } module)
         {
+            room.BumpVersion();
+            long version = room.Version;
             object? table = null;
             foreach (var (conn, seat) in targets)
             {
-                if (seat is { } s) outbox.Add((conn, HubEvents.View, module.ViewFor(state, s)));
-                else outbox.Add((conn, HubEvents.TableView, table ??= module.ViewFor(state, null)));
+                if (seat is { } s) outbox.Add((conn, HubEvents.View, [module.ViewFor(state, s), version]));
+                else outbox.Add((conn, HubEvents.TableView, [table ??= module.ViewFor(state, null), version]));
             }
         }
         return outbox;

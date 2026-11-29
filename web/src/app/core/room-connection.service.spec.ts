@@ -81,6 +81,65 @@ describe('RoomConnectionService', () => {
     expect(hub.invoked.at(-1)).toEqual({ method: 'SendIntent', args: [{ type: 'hit' }] });
   });
 
+  it('echoes the latest view version on intents so the server can refuse a repeat', async () => {
+    hub.results['JoinRoom'] = joined;
+    await service.joinRoom('BCDF', 'Sam');
+    hub.emit('view', { seat: 2 }, 7);
+    await service.sendIntent({ type: 'hit' });
+    expect(hub.invoked.at(-1)).toEqual({ method: 'SendIntent', args: [{ type: 'hit', expectedVersion: 7 }] });
+  });
+
+  it('keeps the seat token when the rejoin fails only because the network is down', async () => {
+    seatStorage.save('BCDF', 'tok-2');
+    hub.start = async () => { throw new Error('Failed to complete negotiation with the server'); };
+    await expect(service.rejoin('BCDF')).rejects.toThrow();
+    expect(seatStorage.load('BCDF')).toBe('tok-2');
+  });
+
+  it('after the connection closes, the next action reconnects and rejoins first', async () => {
+    hub.results['JoinRoom'] = joined;
+    hub.results['Rejoin'] = joined;
+    await service.joinRoom('BCDF', 'Sam');
+    hub.state = 'Disconnected' as never;
+    hub.closed?.();
+    expect(service.status()).toBe('disconnected');
+
+    await service.sendIntent({ type: 'stand' });
+    expect(hub.invoked.slice(-2).map(i => i.method)).toEqual(['Rejoin', 'SendIntent']);
+    expect(service.status()).toBe('connected');
+  });
+
+  it('reconnects and rejoins when the page becomes visible after the connection closed', async () => {
+    hub.results['JoinRoom'] = joined;
+    hub.results['Rejoin'] = joined;
+    await service.joinRoom('BCDF', 'Sam');
+    hub.state = 'Disconnected' as never;
+    hub.closed?.();
+
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.waitFor(() => expect(hub.invoked.at(-1)?.method).toBe('Rejoin'));
+    expect(service.status()).toBe('connected');
+  });
+
+  it('a failed sendIntent shows its error as a rejection', async () => {
+    hub.results['JoinRoom'] = joined;
+    await service.joinRoom('BCDF', 'Sam');
+    hub.errors['SendIntent'] = new Error('An unexpected error occurred invoking SendIntent on the server. HubException: Join a room first');
+    await service.sendIntent({ type: 'hit' }).catch(() => {});
+    expect(service.lastRejection()).toBe('Join a room first');
+  });
+
+  it('counts rejection events separately from the visible message', async () => {
+    hub.results['JoinRoom'] = joined;
+    await service.joinRoom('BCDF', 'Sam');
+    hub.emit('rejected', 'Not your turn');
+    const count = service.rejections();
+    await service.sendIntent({ type: 'hit' });
+    expect(service.rejections()).toBe(count);
+    hub.emit('rejected', 'Not your turn');
+    expect(service.rejections()).toBe(count + 1);
+  });
+
   it('kicked event clears the seat and the stored token', async () => {
     hub.results['JoinRoom'] = joined;
     await service.joinRoom('BCDF', 'Sam');

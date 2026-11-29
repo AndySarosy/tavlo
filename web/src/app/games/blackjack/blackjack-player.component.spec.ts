@@ -27,11 +27,16 @@ function seatView(legalActions: string[], t = table()): BlackjackSeatView {
   return { table: t, seat: 1, legalActions };
 }
 
+/** Behaves like RoomConnectionService: sendIntent clears the visible rejection at once. */
 function mockService() {
+  const lastRejection = signal<string | null>(null);
+  const rejections = signal(0);
   return {
-    sendIntent: vi.fn().mockResolvedValue(undefined),
+    sendIntent: vi.fn().mockImplementation(async () => { lastRejection.set(null); }),
     kick: vi.fn().mockResolvedValue(undefined),
-    lastRejection: signal<string | null>(null),
+    lastRejection,
+    rejections,
+    reject(message: string) { lastRejection.set(message); rejections.update(n => n + 1); },
     clearRejection: vi.fn(),
   };
 }
@@ -83,10 +88,21 @@ describe('BlackjackPlayerComponent', () => {
     const { fixture, svc, actionButtons } = await setup(seatView(['hit', 'stand']));
     actionButtons()[0].click();
     await fixture.whenStable();
-    svc.lastRejection.set('Not your turn');
+    svc.reject('Not your turn');
     await fixture.whenStable();
     expect(actionButtons().every(b => !b.disabled)).toBe(true);
     expect((fixture.nativeElement as HTMLElement).querySelector('.toast')?.textContent).toContain('Not your turn');
+  });
+
+  it('a tap while a rejection toast is showing still disables actions', async () => {
+    const { fixture, svc, actionButtons } = await setup(seatView(['hit', 'stand']));
+    svc.reject('Not your turn');
+    await fixture.whenStable();
+    actionButtons()[0].click();
+    await fixture.whenStable();
+    expect(actionButtons().every(b => b.disabled)).toBe(true);
+    actionButtons()[0].click();
+    expect(svc.sendIntent).toHaveBeenCalledTimes(1);
   });
 
   it('places a bet from a quick chip', async () => {

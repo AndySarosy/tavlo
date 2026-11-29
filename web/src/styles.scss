@@ -83,6 +83,7 @@ form button { width: 100%; }
 .dot.on { background: #4cd964; }
 .tag { font-size: 0.75rem; padding: 2px 8px; border-radius: 99px; background: rgb(255 255 255 / 15%); }
 
+.banner button { min-height: 32px; margin: 0 0 0 8px; padding: 4px 12px; }
 .banner {
   position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
   background: #222; padding: 8px 16px; border-radius: 99px; margin: 0;

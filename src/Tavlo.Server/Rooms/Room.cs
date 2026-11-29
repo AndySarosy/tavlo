@@ -41,12 +41,26 @@ public sealed class Room
     public DateTimeOffset LastActivity { get; private set; }
     public bool HasConnections => _tableScreens > 0 || _seats.Any(s => s.Connected);
 
+    /// <summary>Bumped each time views are broadcast. Clients echo it on intents so a stale or repeated tap is refused.</summary>
+    public long Version { get; private set; }
+    public void BumpVersion() => Version++;
+
     /// <summary>Seats a new player. The first seat is the host. Throws ArgumentException for a bad name.</summary>
     public SeatInfo Join(string displayName)
     {
         var name = (displayName ?? "").Trim();
         if (name.Length == 0 || name.Length > MaxNameLength)
             throw new ArgumentException($"Name must be 1 to {MaxNameLength} characters.", nameof(displayName));
+
+        // Spec §6.1: re-entering your name gets a disconnected seat back (lost token, private browsing).
+        int reclaim = _seats.FindIndex(s => !s.Connected && string.Equals(s.DisplayName, name, StringComparison.OrdinalIgnoreCase));
+        if (reclaim >= 0)
+        {
+            _seats[reclaim] = _seats[reclaim] with { Connected = true };
+            Touch();
+            return _seats[reclaim];
+        }
+
         if (_seats.Count >= MaxSeats) throw new RoomFullException();
 
         var seat = new SeatInfo(new SeatId(_nextSeat++), UniqueName(name), NewToken(), IsHost: _seats.Count == 0, Connected: true);

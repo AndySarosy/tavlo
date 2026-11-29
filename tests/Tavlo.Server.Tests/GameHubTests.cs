@@ -44,10 +44,21 @@ public sealed class TestClient : IAsyncDisposable
             .Build();
         var client = new TestClient(conn);
         foreach (var ev in Events)
-            conn.On<JsonElement>(ev, j => { lock (client._messages) client._messages.Add((ev, j.GetRawText())); });
+        {
+            if (ev is "view" or "tableView")
+                conn.On<JsonElement, long>(ev, (j, version) =>
+                {
+                    lock (client._messages) { client._messages.Add((ev, j.GetRawText())); client.LastVersion = version; }
+                });
+            else
+                conn.On<JsonElement>(ev, j => { lock (client._messages) client._messages.Add((ev, j.GetRawText())); });
+        }
         await conn.StartAsync();
         return client;
     }
+
+    /// <summary>The state version stamped on the latest view or tableView.</summary>
+    public long LastVersion { get; private set; }
 
     public IReadOnlyList<(string Event, string Json)> Messages { get { lock (_messages) return _messages.ToList(); } }
     public int Count(string ev) => Messages.Count(m => m.Event == ev);
@@ -280,6 +291,84 @@ public class GameHubTests : IDisposable
         await g1.WaitFor("kicked");
         await host.WaitFor("lobby", l => l.GetProperty("seats").GetArrayLength() == 2);
         await host.DisposeAsync(); await g1.DisposeAsync(); await g2.DisposeAsync();
+    }
+
+    [Fact] public async Task DoubleTap_SameVersion_SecondRejected_OnlyOneCardDrawn()
+    {
+        // Host: 2C 5C = 7, so two Hits would both be legal.
+        var (host, h, guests) = await DealtTable(1);
+        var version = host.LastVersion;
+        await host.Intent($$"""{"type":"hit","expectedVersion":{{version}}}""");
+        await host.Intent($$"""{"type":"hit","expectedVersion":{{version}}}""");
+
+        Assert.Equal("That was already done", (await host.WaitFor("rejected")).GetString());
+        var view = await host.WaitFor("view", v => true);
+        var mine = view.GetProperty("table").GetProperty("seats").EnumerateArray().Single(s => s.GetProperty("seat").GetInt32() == h.Seat);
+        Assert.Equal(3, mine.GetProperty("hands")[0].GetProperty("cards").GetArrayLength());
+        Assert.True(host.LastVersion > version);
+        await host.DisposeAsync(); await guests[0].c.DisposeAsync();
+    }
+
+    [Fact] public async Task Views_CarryIncreasingVersions()
+    {
+        var (host, _, guests) = await DealtTable(1);
+        var before = host.LastVersion;
+        await host.Intent("""{"type":"stand"}""");
+        await host.WaitFor("view", v => Current(v) != 1);
+        Assert.True(host.LastVersion > before);
+        await host.DisposeAsync(); await guests[0].c.DisposeAsync();
+    }
+
+    [Fact] public async Task CreatingANewRoom_LeavesTheOldOne_MarkedDisconnected()
+    {
+        await using var host = await TestClient.Connect(_f);
+        var a = await host.Create("Andy");
+        await using var guest = await TestClient.Connect(_f);
+        await guest.Join(a.RoomCode, "Sam");
+
+        await host.Create("Andy");                         // same connection hosts a second room
+
+        await guest.WaitFor("lobby", l => l.GetProperty("seats").GetArrayLength() == 2
+                                         && !l.GetProperty("seats")[0].GetProperty("connected").GetBoolean());
+    }
+
+    [Fact] public async Task TableScreen_RegisteredTwice_ThenGone_RoomCanExpire()
+    {
+        var registry = _f.Services.GetRequiredService<Tavlo.Server.Rooms.RoomRegistry>();
+        var host = await TestClient.Connect(_f);
+        var h = await host.Create("Andy");
+        var table = await TestClient.Connect(_f);
+        await table.Conn.InvokeAsync<JoinResult?>("RegisterTableScreen", h.RoomCode);
+        await table.Conn.InvokeAsync<JoinResult?>("RegisterTableScreen", h.RoomCode);
+        await table.DisposeAsync();
+        await host.DisposeAsync();
+
+        var room = registry.Find(h.RoomCode)!;
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            bool connected;
+            lock (room.Lock) connected = room.HasConnections;
+            if (!connected) return;
+            await Task.Delay(20);
+        }
+        Assert.Fail("The room still thinks something is connected.");
+    }
+
+    [Fact] public async Task JoinWithDisconnectedSeatsName_ReclaimsTheSeat()
+    {
+        var (host, h, guests) = await DealtTable(1);
+        var (guest, g) = guests[0];
+        await guest.DisposeAsync();
+        await host.WaitFor("lobby", l => l.GetProperty("seats").GetArrayLength() == 2
+                                         && !l.GetProperty("seats")[1].GetProperty("connected").GetBoolean());
+
+        await using var again = await TestClient.Connect(_f);
+        var back = await again.Join(h.RoomCode, "Guest1");
+        Assert.Equal(g.Seat, back.Seat);
+        var view = await again.WaitFor("view");
+        Assert.Equal(g.Seat, view.GetProperty("seat").GetInt32());
+        await host.DisposeAsync();
     }
 
     [Fact] public async Task GuestKick_Rejected()
