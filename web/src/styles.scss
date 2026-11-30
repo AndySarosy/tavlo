@@ -88,3 +88,6 @@ form button { width: 100%; }
   position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
   background: #222; padding: 8px 16px; border-radius: 99px; margin: 0;
 }
+
+// Keep the host's top row clear of the fixed full-screen button, only while that button is showing.
+main:has(.fs) app-host-menu .row { margin-right: 44px; }

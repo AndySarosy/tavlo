@@ -4,6 +4,7 @@ import QRCode from 'qrcode';
 import { RoomConnectionService } from '../../core/room-connection.service';
 import { hubMessage } from '../../core/hub-message';
 import { requestWakeLock } from '../../core/wake-lock';
+import { FullscreenButtonComponent } from '../../core/fullscreen-button.component';
 import { BlackjackPlayerComponent } from '../../games/blackjack/blackjack-player.component';
 import { BlackjackTableComponent } from '../../games/blackjack/blackjack-table.component';
 import { BlackjackSeatView, BlackjackTableView, SeatNames } from '../../games/blackjack/blackjack-contracts';
@@ -16,9 +17,10 @@ export function joinUrl(code: string, origin = location.origin): string {
 /** /room/:code — lobby before the game starts, the game afterwards. `?table=1` makes this a table screen. */
 @Component({
   selector: 'app-lobby',
-  imports: [BlackjackPlayerComponent, BlackjackTableComponent],
+  imports: [BlackjackPlayerComponent, BlackjackTableComponent, FullscreenButtonComponent],
   template: `
     <main class="page">
+      <app-fullscreen />
       @if (kicked()) {
         <section class="panel narrow">
           <p class="error">{{ kicked() }}</p>
@@ -36,6 +38,7 @@ export function joinUrl(code: string, origin = location.origin): string {
             <p class="room-code big">{{ roomCode() }}</p>
             @if (qr()) { <img class="qr" [src]="qr()" alt="QR code to join this room" width="220" height="220" /> }
             <p class="muted">Scan, or go to <strong>{{ origin }}</strong> and enter the code.</p>
+            <app-fullscreen hint />
           </div>
 
           <div class="panel">
