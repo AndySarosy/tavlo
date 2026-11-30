@@ -313,8 +313,9 @@ public class GameHubTests : IDisposable
     {
         var (host, _, guests) = await DealtTable(1);
         var before = host.LastVersion;
+        var seen = host.Count("view");   // older betting views also have Current != 1; wait for a new one
         await host.Intent("""{"type":"stand"}""");
-        await host.WaitFor("view", v => Current(v) != 1);
+        await host.WaitFor("view", v => Current(v) != 1, skip: seen);
         Assert.True(host.LastVersion > before);
         await host.DisposeAsync(); await guests[0].c.DisposeAsync();
     }
